@@ -32,6 +32,7 @@ import threading
 import time
 import webbrowser
 
+import netinfo
 import refresh
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -108,6 +109,14 @@ class Refresher:
 
 
 REFRESHER = Refresher(CASES_FILE, 0)
+NETWATCH = None  # a netinfo.NetWatcher in --lan mode
+
+
+def share_info():
+    """What the page shows about how to reach this server from other machines."""
+    if NETWATCH is None:
+        return {"lan": False}
+    return dict(NETWATCH.info(), lan=True)
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -133,8 +142,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._challenge()
             return
         path = self.path.split("?", 1)[0].lstrip("/") or "index.html"
-        if path == "refresh-status":
-            body = json.dumps(REFRESHER.status()).encode("utf-8")
+        if path in ("refresh-status", "share-info"):
+            body = json.dumps(REFRESHER.status() if path == "refresh-status" else share_info()).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -168,9 +177,11 @@ def main():
     p.add_argument("--refresh-minutes", type=int, default=10, help="Insights refresh interval, 0 to disable (default 10)")
     args = p.parse_args()
 
-    global PASSWORD, REFRESHER
+    global PASSWORD, REFRESHER, NETWATCH
     PASSWORD = load_or_create_password()
     REFRESHER = Refresher(CASES_FILE, args.refresh_minutes)
+    if args.lan:
+        NETWATCH = netinfo.NetWatcher(args.port)
 
     host = "0.0.0.0" if args.lan else "127.0.0.1"
     handler = functools.partial(Handler, directory=ROOT)
@@ -183,7 +194,11 @@ def main():
     print("CVO case dashboard running at %s  (Ctrl+C to stop)" % url, flush=True)
     print("Login: user '%s', password from %s (or CVO_DASHBOARD_PASSWORD)" % (AUTH_USER, PASSWORD_FILE), flush=True)
     if args.lan:
-        print("Network mode: listening on all interfaces. Share the URL with your IP, port %d, and the password." % args.port, flush=True)
+        NETWATCH.start()
+        print("Network mode: listening on all interfaces, so a new DHCP address needs no restart.", flush=True)
+        for u in NETWATCH.urls():
+            print("  Share: %s   (login user '%s' and the password)" % (u, AUTH_USER), flush=True)
+        print("  The .local name stays the same when the IP changes; the IP is re-checked every %d s." % NETWATCH.interval, flush=True)
     if args.refresh_minutes <= 0:
         print("Insights refresh: off (--refresh-minutes 0). Serving cases.json as it is.", flush=True)
     elif not os.environ.get("INSIGHTS_API_KEY"):
@@ -199,6 +214,8 @@ def main():
         print("\nStopped.")
     finally:
         REFRESHER.stop()
+        if NETWATCH:
+            NETWATCH.stop()
         httpd.server_close()
 
 

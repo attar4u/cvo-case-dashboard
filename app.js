@@ -11,7 +11,7 @@
   var SERIES_VARS = ["--c1", "--c2", "--c3"];
   var SERIES_TEXT = ["--on-c1", "--on-c2", "--on-c3"];
 
-  var state = { view: "All", data: null, refresh: null, key: "" };
+  var state = { view: "All", data: null, refresh: null, share: null, key: "" };
   var POLL_MS = 60 * 1000;
 
   // ---------- helpers ----------
@@ -303,9 +303,21 @@
     app.appendChild(el("div", { class: "stack gap-8" }, el("h2", null, "Owner workload"), ownerTable()));
 
     app.appendChild(el("div", { class: "footer" },
-      refreshOn
+      el("div", null, refreshOn
         ? "Data comes from NetApp Insights and refreshes automatically every " + state.refresh.intervalMinutes + " min. This page re-checks every minute."
-        : "Data is the last snapshot saved in cases.json. Start the server with INSIGHTS_API_KEY set to refresh it automatically."));
+        : "Data is the last snapshot saved in cases.json. Start the server with INSIGHTS_API_KEY set to refresh it automatically."),
+      shareText()));
+  }
+
+  // How other machines reach this server. The .local name survives IP changes; the IP is the fallback.
+  function shareText() {
+    var sh = state.share;
+    if (!sh || !sh.lan || !(sh.name || sh.ip)) return null;
+    var parts = [];
+    if (sh.name) parts.push("http://" + sh.name + ":" + sh.port + "/");
+    if (sh.ip) parts.push("http://" + sh.ip + ":" + sh.port + "/");
+    return el("div", null, "Share this dashboard: " + parts.join(" or ") +
+      ". The server follows this Mac's address automatically when DHCP changes it; the .local name stays the same.");
   }
 
   function pill(label, view) {
@@ -326,13 +338,18 @@
       fetch("refresh-status", { cache: "no-store" })
         .then(function (r) { return r.ok ? r.json() : null; })
         .catch(function () { return null; }),
+      fetch("share-info", { cache: "no-store" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .catch(function () { return null; }),
     ]).then(function (res) {
-      var rs = res[1];
-      var key = res[0] + "|" + JSON.stringify(rs && [rs.enabled, rs.intervalMinutes, rs.lastSuccess, rs.lastError]);
+      var rs = res[1], sh = res[2];
+      var key = res[0] + "|" + JSON.stringify(rs && [rs.enabled, rs.intervalMinutes, rs.lastSuccess, rs.lastError]) +
+        "|" + JSON.stringify(sh && [sh.lan, sh.ip, sh.name]);
       if (key === state.key) return;
       state.key = key;
       state.data = JSON.parse(res[0]);
       state.refresh = rs;
+      state.share = sh;
       render();
     });
   }
