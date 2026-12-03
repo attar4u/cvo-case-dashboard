@@ -115,4 +115,6 @@ tbody.striped tr:nth-child(even) td { background: var(--surface); }
 .dot.danger { background: var(--danger); }
 .dot.warning { background: var(--warning); }
 
+.err { color: var(--danger); }
+
 .footer { color: var(--text-3); font-size: 12px; border-top: 1px solid var(--stroke); padding-top: 12px; }

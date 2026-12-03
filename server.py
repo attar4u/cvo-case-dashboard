@@ -11,20 +11,31 @@ Zero dependencies (Python 3 standard library only).
 Every request needs a login: user "cvo" and a password. The password comes from
 CVO_DASHBOARD_PASSWORD, or is generated once into .dashboard-password (git-ignored).
 
-Edit cases.json and reload the page to update the data (caching is disabled).
+Live data: if INSIGHTS_API_KEY is set in the environment, the server pulls the open
+CVO Data Services cases from NetApp Insights at startup and then every 10 minutes
+(--refresh-minutes N, 0 turns it off), rewriting cases.json. The key is read from the
+environment only. If a refresh fails, the previous data stays in place and the page
+shows the error. Without the key, the server just serves cases.json as it is.
+
+    INSIGHTS_API_KEY=... ./run.sh --lan
 """
 import argparse
 import base64
 import functools
 import hmac
 import http.server
+import json
 import os
 import secrets
 import socketserver
 import threading
+import time
 import webbrowser
 
+import refresh
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
+CASES_FILE = os.path.join(ROOT, "cases.json")
 SERVED = {"index.html", "app.js", "styles.css", "cases.json", "favicon.svg"}
 PASSWORD_FILE = os.path.join(ROOT, ".dashboard-password")
 AUTH_USER = "cvo"
@@ -44,6 +55,59 @@ def load_or_create_password():
     with os.fdopen(fd, "w") as f:
         f.write(pw + "\n")
     return pw
+
+
+class Refresher:
+    """Background thread that refreshes cases.json from Insights on a fixed interval."""
+
+    def __init__(self, path, interval_minutes, make_client=refresh.make_client):
+        self.path = path
+        self.interval = max(0, interval_minutes) * 60
+        self.make_client = make_client
+        self.enabled = False
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._state = {"lastSuccess": None, "lastAttempt": None, "lastError": None, "nextAttempt": None, "caseCount": None}
+
+    def status(self):
+        with self._lock:
+            return dict(self._state, enabled=self.enabled, intervalMinutes=self.interval // 60)
+
+    def _update(self, **kw):
+        with self._lock:
+            self._state.update(kw)
+
+    def run_once(self):
+        self._update(lastAttempt=refresh.now_iso())
+        try:
+            n = refresh.refresh_once(self.path, self.make_client())
+        except refresh.InsightsError as e:
+            self._update(lastError=str(e))
+            print("%s  refresh failed: %s" % (time.strftime("%d/%b/%Y %H:%M:%S"), e), flush=True)
+        except Exception as e:  # keep the loop alive whatever happens
+            self._update(lastError="Unexpected error: %s" % type(e).__name__)
+            print("%s  refresh failed: %r" % (time.strftime("%d/%b/%Y %H:%M:%S"), e), flush=True)
+        else:
+            self._update(lastSuccess=refresh.now_iso(), lastError=None, caseCount=n)
+            print("%s  refreshed %d cases from Insights" % (time.strftime("%d/%b/%Y %H:%M:%S"), n), flush=True)
+
+    def _loop(self):
+        while not self._stop.is_set():
+            self.run_once()
+            nxt = time.time() + self.interval
+            self._update(nextAttempt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(nxt)))
+            if self._stop.wait(self.interval):
+                break
+
+    def start(self):
+        self.enabled = True
+        threading.Thread(target=self._loop, name="insights-refresh", daemon=True).start()
+
+    def stop(self):
+        self._stop.set()
+
+
+REFRESHER = Refresher(CASES_FILE, 0)
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -69,6 +133,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._challenge()
             return
         path = self.path.split("?", 1)[0].lstrip("/") or "index.html"
+        if path == "refresh-status":
+            body = json.dumps(REFRESHER.status()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path not in SERVED:
             self.send_error(404, "Not found")
             return
@@ -93,10 +165,12 @@ def main():
     p.add_argument("--port", type=int, default=5173)
     p.add_argument("--lan", action="store_true", help="listen on 0.0.0.0 instead of 127.0.0.1")
     p.add_argument("--no-open", action="store_true", help="do not open the browser")
+    p.add_argument("--refresh-minutes", type=int, default=10, help="Insights refresh interval, 0 to disable (default 10)")
     args = p.parse_args()
 
-    global PASSWORD
+    global PASSWORD, REFRESHER
     PASSWORD = load_or_create_password()
+    REFRESHER = Refresher(CASES_FILE, args.refresh_minutes)
 
     host = "0.0.0.0" if args.lan else "127.0.0.1"
     handler = functools.partial(Handler, directory=ROOT)
@@ -110,6 +184,13 @@ def main():
     print("Login: user '%s', password from %s (or CVO_DASHBOARD_PASSWORD)" % (AUTH_USER, PASSWORD_FILE), flush=True)
     if args.lan:
         print("Network mode: listening on all interfaces. Share the URL with your IP, port %d, and the password." % args.port, flush=True)
+    if args.refresh_minutes <= 0:
+        print("Insights refresh: off (--refresh-minutes 0). Serving cases.json as it is.", flush=True)
+    elif not os.environ.get("INSIGHTS_API_KEY"):
+        print("Insights refresh: off (INSIGHTS_API_KEY is not set). Serving cases.json as it is.", flush=True)
+    else:
+        print("Insights refresh: every %d min (INSIGHTS_API_KEY found)" % args.refresh_minutes, flush=True)
+        REFRESHER.start()
     if not args.no_open:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
@@ -117,6 +198,7 @@ def main():
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
+        REFRESHER.stop()
         httpd.server_close()
 
 

@@ -7,11 +7,12 @@
     { status: "Pending Customer", name: "CVO DS Open_PC", short: "PC" },
     { status: "Solution Proposed", name: "CVO Data Services_SP", short: "SP" },
   ];
-  var GEOS = ["Americas", "EMEA", "APAC"];
+  var KNOWN_GEOS = ["Americas", "EMEA", "APAC"];
   var SERIES_VARS = ["--c1", "--c2", "--c3"];
   var SERIES_TEXT = ["--on-c1", "--on-c2", "--on-c3"];
 
-  var state = { view: "All", data: null };
+  var state = { view: "All", data: null, refresh: null, key: "" };
+  var POLL_MS = 60 * 1000;
 
   // ---------- helpers ----------
   function el(tag, attrs) {
@@ -210,14 +211,30 @@
       ["90+ d", function (a) { return a > 90; }],
     ];
 
-    var snap = new Date(meta.snapshot + "T00:00:00");
-    var snapLabel = snap.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+    var refreshOn = !!(state.refresh && state.refresh.enabled);
+    var when = meta.refreshedAt
+      ? new Date(meta.refreshedAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+      : new Date(meta.snapshot + "T00:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+    var refreshText = refreshOn
+      ? "Auto-refresh every " + state.refresh.intervalMinutes + " min · data from " + when
+      : "Snapshot " + when + " · auto-refresh is off";
+    var refreshErr = refreshOn && state.refresh.lastError
+      ? " · last refresh failed (" + state.refresh.lastError + "), still showing the earlier data"
+      : "";
 
     app.appendChild(el("div", { class: "stack gap-4" },
       el("h1", null, "CVO Data Services: case status"),
       el("div", { class: "small muted" },
-        "Source: " + meta.source + " · snapshot " + snapLabel +
+        "Source: " + meta.source + " · " + refreshText,
+        refreshErr ? el("span", { class: "err" }, refreshErr) : null,
         " · the three workflows are the Active, Pending Customer and Solution Proposed statuses")));
+
+    var pris = [];
+    cases.forEach(function (c) { if (pris.indexOf(c.pri) < 0) pris.push(c.pri); });
+    pris.sort(function (a, b) { return a - b; });
+    var priLabel = function (p) { return p ? "P" + p : "No priority"; };
+    var geos = KNOWN_GEOS.slice();
+    cases.forEach(function (c) { if (geos.indexOf(c.geo) < 0) geos.push(c.geo); });
 
     app.appendChild(el("div", { class: "stats" },
       stat(total, "Open cases"),
@@ -225,17 +242,16 @@
       stat(byStatus("Pending Customer").length, "CVO DS Open_PC"),
       stat(byStatus("Solution Proposed").length, "CVO Data Services_SP"),
       el("div", { class: "vr" }),
-      stat(count(function (c) { return c.pri === 2; }), "P2 cases", "warning"),
+      stat(count(function (c) { return c.pri >= 1 && c.pri <= 2; }), "P1/P2 cases", "warning"),
       stat(duCases.length, "Data unavailability", "danger"),
       stat(staleSP.length + stalePC.length, "No customer reply " + STALE_DAYS + "+ d", "warning")));
 
     app.appendChild(el("div", { class: "stack gap-8" },
       el("div", { class: "charts" },
-        chartBlock("Cases by priority", "Y axis: open cases · X axis: case priority", ["P2", "P3", "P4"], function (w, cat) {
-          var p = parseInt(cat.slice(1), 10);
-          return count(function (c) { return c.status === w.status && c.pri === p; });
+        chartBlock("Cases by priority", "Y axis: open cases · X axis: case priority", pris.map(priLabel), function (w, cat) {
+          return count(function (c) { return c.status === w.status && priLabel(c.pri) === cat; });
         }),
-        chartBlock("Cases by geo", "Y axis: open cases · X axis: case contact geo", GEOS, function (w, g) {
+        chartBlock("Cases by geo", "Y axis: open cases · X axis: case contact geo", geos, function (w, g) {
           return count(function (c) { return c.status === w.status && c.geo === g; });
         }),
         chartBlock("Case age", "Y axis: open cases · X axis: days since case created", ageBuckets.map(function (b) { return b[0]; }), function (w, label) {
@@ -279,7 +295,7 @@
       el("div", { class: "small tertiary" },
         "Case numbers open the case in SmartSolve CM. CONTAP, CPE and NOC refs open in Ngage Jira; BXPDEVOPS opens in netapp.atlassian.net. " +
         "NTAP-… ids are security advisories, not Jira issues, so they stay plain text. " +
-        "Current status is one line distilled from the latest Insights case summary. Age and In status are days. " +
+        "Current status is the first sentence of the next steps in the latest Insights case summary. Age and In status are days. " +
         "Cust. silent is days since the customer last responded. Row marker: red = data unavailability, amber = no customer reply for " +
         STALE_DAYS + "+ days. Sorted by priority, then age."),
       tables));
@@ -287,7 +303,9 @@
     app.appendChild(el("div", { class: "stack gap-8" }, el("h2", null, "Owner workload"), ownerTable()));
 
     app.appendChild(el("div", { class: "footer" },
-      "Data snapshot from " + snapLabel + ". Edit cases.json and reload to update; the server does not cache."));
+      refreshOn
+        ? "Data comes from NetApp Insights and refreshes automatically every " + state.refresh.intervalMinutes + " min. This page re-checks every minute."
+        : "Data is the last snapshot saved in cases.json. Start the server with INSIGHTS_API_KEY set to refresh it automatically."));
   }
 
   function pill(label, view) {
@@ -298,14 +316,30 @@
     }, label);
   }
 
-  fetch("cases.json", { cache: "no-store" })
-    .then(function (r) {
-      if (!r.ok) throw new Error("cases.json: HTTP " + r.status);
-      return r.json();
-    })
-    .then(function (data) { state.data = data; render(); })
-    .catch(function (err) {
-      var app = document.getElementById("app");
-      app.textContent = "Could not load cases.json: " + err.message;
+  // Load the data and the refresh status; re-render only when something meaningful changed.
+  function load() {
+    return Promise.all([
+      fetch("cases.json", { cache: "no-store" }).then(function (r) {
+        if (!r.ok) throw new Error("cases.json: HTTP " + r.status);
+        return r.text();
+      }),
+      fetch("refresh-status", { cache: "no-store" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .catch(function () { return null; }),
+    ]).then(function (res) {
+      var rs = res[1];
+      var key = res[0] + "|" + JSON.stringify(rs && [rs.enabled, rs.intervalMinutes, rs.lastSuccess, rs.lastError]);
+      if (key === state.key) return;
+      state.key = key;
+      state.data = JSON.parse(res[0]);
+      state.refresh = rs;
+      render();
     });
+  }
+
+  load().catch(function (err) {
+    document.getElementById("app").textContent = "Could not load cases.json: " + err.message;
+  });
+  // Later polls fail quietly and keep whatever is on screen; the next poll retries.
+  setInterval(function () { load().catch(function () {}); }, POLL_MS);
 })();
