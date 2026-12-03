@@ -120,27 +120,6 @@ REFRESHER = Refresher(CASES_FILE, 0)
 NETWATCH = None  # a netinfo.NetWatcher in --lan mode
 
 
-MANUAL_COOLDOWN_S = 30  # minimum gap between on-demand refreshes, so the page cannot hammer Insights
-_last_manual = [None]  # time.monotonic() of the last on-demand refresh
-
-
-def refresh_now():
-    """Run one refresh now for the 'Refresh now' button. Returns (http_status, body)."""
-    if not os.environ.get("INSIGHTS_API_KEY"):
-        return 400, {"ok": False, "error": "Refresh needs INSIGHTS_API_KEY. It was not set when the server started."}
-    if _last_manual[0] is not None:
-        wait = MANUAL_COOLDOWN_S - (time.monotonic() - _last_manual[0])
-        if wait > 0:
-            return 429, {"ok": False, "error": "Insights was refreshed a moment ago. Try again in %d s." % (int(wait) + 1)}
-    if not REFRESHER.run_once(blocking=False):
-        return 409, {"ok": False, "error": "A refresh is already running. Wait for it to finish."}
-    _last_manual[0] = time.monotonic()
-    st = REFRESHER.status()
-    if st.get("lastError"):
-        return 502, {"ok": False, "error": st["lastError"], "status": st}
-    return 200, {"ok": True, "error": None, "status": st}
-
-
 def share_info():
     """What the page shows about how to reach this server from other machines."""
     if NETWATCH is None:
@@ -184,25 +163,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         self.path = "/" + path
         super().do_GET()
-
-    def do_POST(self):
-        if not self._authorized():
-            self._challenge()
-            return
-        if self.path.split("?", 1)[0].lstrip("/") != "refresh-now":
-            self.send_error(404, "Not found")
-            return
-        # Browsers never add this header on a cross-site form post, so other sites cannot trigger a refresh.
-        if self.headers.get("X-Requested-With") != "dashboard":
-            status, body = 403, {"ok": False, "error": "Missing X-Requested-With header."}
-        else:
-            status, body = refresh_now()
-        data = json.dumps(body).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
