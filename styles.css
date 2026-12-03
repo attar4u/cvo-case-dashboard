@@ -100,6 +100,11 @@ a:hover { text-decoration: underline; }
 }
 .pill:hover { background: var(--surface); }
 .pill.active { background: var(--accent); border-color: var(--accent); color: var(--on-c1); }
+.btn {
+  font: inherit; font-size: 13px; line-height: 18px; padding: 6px 14px; border-radius: 6px;
+  border: 1px solid var(--accent); background: var(--accent); color: var(--on-c1); cursor: pointer;
+}
+.btn:disabled { opacity: 0.6; cursor: default; }
 
 .table-wrap { border: 1px solid var(--stroke); border-radius: 8px; overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; font-size: 13px; line-height: 18px; }

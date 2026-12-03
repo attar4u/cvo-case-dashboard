@@ -68,6 +68,7 @@ class Refresher:
         self.enabled = False
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._run_lock = threading.Lock()  # one refresh at a time, whether timed or on demand
         self._state = {"lastSuccess": None, "lastAttempt": None, "lastError": None, "nextAttempt": None, "caseCount": None}
 
     def status(self):
@@ -78,19 +79,26 @@ class Refresher:
         with self._lock:
             self._state.update(kw)
 
-    def run_once(self):
-        self._update(lastAttempt=refresh.now_iso())
+    def run_once(self, blocking=True):
+        """Refresh now. Returns False (and does nothing) if a refresh is running and blocking is False."""
+        if not self._run_lock.acquire(blocking=blocking):
+            return False
         try:
-            n = refresh.refresh_once(self.path, self.make_client())
-        except refresh.InsightsError as e:
-            self._update(lastError=str(e))
-            print("%s  refresh failed: %s" % (time.strftime("%d/%b/%Y %H:%M:%S"), e), flush=True)
-        except Exception as e:  # keep the loop alive whatever happens
-            self._update(lastError="Unexpected error: %s" % type(e).__name__)
-            print("%s  refresh failed: %r" % (time.strftime("%d/%b/%Y %H:%M:%S"), e), flush=True)
-        else:
-            self._update(lastSuccess=refresh.now_iso(), lastError=None, caseCount=n)
-            print("%s  refreshed %d cases from Insights" % (time.strftime("%d/%b/%Y %H:%M:%S"), n), flush=True)
+            self._update(lastAttempt=refresh.now_iso())
+            try:
+                n = refresh.refresh_once(self.path, self.make_client())
+            except refresh.InsightsError as e:
+                self._update(lastError=str(e))
+                print("%s  refresh failed: %s" % (time.strftime("%d/%b/%Y %H:%M:%S"), e), flush=True)
+            except Exception as e:  # keep the loop alive whatever happens
+                self._update(lastError="Unexpected error: %s" % type(e).__name__)
+                print("%s  refresh failed: %r" % (time.strftime("%d/%b/%Y %H:%M:%S"), e), flush=True)
+            else:
+                self._update(lastSuccess=refresh.now_iso(), lastError=None, caseCount=n)
+                print("%s  refreshed %d cases from Insights" % (time.strftime("%d/%b/%Y %H:%M:%S"), n), flush=True)
+            return True
+        finally:
+            self._run_lock.release()
 
     def _loop(self):
         while not self._stop.is_set():
@@ -110,6 +118,27 @@ class Refresher:
 
 REFRESHER = Refresher(CASES_FILE, 0)
 NETWATCH = None  # a netinfo.NetWatcher in --lan mode
+
+
+MANUAL_COOLDOWN_S = 30  # minimum gap between on-demand refreshes, so the page cannot hammer Insights
+_last_manual = [None]  # time.monotonic() of the last on-demand refresh
+
+
+def refresh_now():
+    """Run one refresh now for the 'Refresh now' button. Returns (http_status, body)."""
+    if not os.environ.get("INSIGHTS_API_KEY"):
+        return 400, {"ok": False, "error": "Refresh needs INSIGHTS_API_KEY. It was not set when the server started."}
+    if _last_manual[0] is not None:
+        wait = MANUAL_COOLDOWN_S - (time.monotonic() - _last_manual[0])
+        if wait > 0:
+            return 429, {"ok": False, "error": "Insights was refreshed a moment ago. Try again in %d s." % (int(wait) + 1)}
+    if not REFRESHER.run_once(blocking=False):
+        return 409, {"ok": False, "error": "A refresh is already running. Wait for it to finish."}
+    _last_manual[0] = time.monotonic()
+    st = REFRESHER.status()
+    if st.get("lastError"):
+        return 502, {"ok": False, "error": st["lastError"], "status": st}
+    return 200, {"ok": True, "error": None, "status": st}
 
 
 def share_info():
@@ -155,6 +184,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         self.path = "/" + path
         super().do_GET()
+
+    def do_POST(self):
+        if not self._authorized():
+            self._challenge()
+            return
+        if self.path.split("?", 1)[0].lstrip("/") != "refresh-now":
+            self.send_error(404, "Not found")
+            return
+        # Browsers never add this header on a cross-site form post, so other sites cannot trigger a refresh.
+        if self.headers.get("X-Requested-With") != "dashboard":
+            status, body = 403, {"ok": False, "error": "Missing X-Requested-With header."}
+        else:
+            status, body = refresh_now()
+        data = json.dumps(body).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")

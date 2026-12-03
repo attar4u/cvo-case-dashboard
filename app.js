@@ -11,7 +11,7 @@
   var SERIES_VARS = ["--c1", "--c2", "--c3"];
   var SERIES_TEXT = ["--on-c1", "--on-c2", "--on-c3"];
 
-  var state = { view: "All", data: null, refresh: null, share: null, key: "" };
+  var state = { view: "All", data: null, refresh: null, share: null, key: "", busy: false, message: "" };
   var POLL_MS = 60 * 1000;
 
   // ---------- helpers ----------
@@ -227,7 +227,11 @@
       el("div", { class: "small muted" },
         "Source: " + meta.source + " · " + refreshText,
         refreshErr ? el("span", { class: "err" }, refreshErr) : null,
-        " · the three workflows are the Active, Pending Customer and Solution Proposed statuses")));
+        " · the three workflows are the Active, Pending Customer and Solution Proposed statuses"),
+      el("div", { style: "display:flex;gap:12px;align-items:center;flex-wrap:wrap" },
+        el("button", { class: "btn", type: "button", disabled: state.busy, onclick: refreshNow },
+          state.busy ? "Refreshing from Insights…" : "Refresh now"),
+        state.message ? el("span", { class: "small err" }, state.message) : null)));
 
     var pris = [];
     cases.forEach(function (c) { if (pris.indexOf(c.pri) < 0) pris.push(c.pri); });
@@ -326,6 +330,28 @@
       type: "button",
       onclick: function () { state.view = view; render(); },
     }, label);
+  }
+
+  // "Refresh now": ask the server to pull from Insights, then reload the page data.
+  function refreshNow() {
+    if (state.busy) return;
+    state.busy = true;
+    state.message = "";
+    render();
+    function finish() {
+      state.busy = false;
+      render();
+      state.key = ""; // force load() to re-render with the new data
+      load().catch(function () {});
+    }
+    fetch("refresh-now", { method: "POST", cache: "no-store", headers: { "X-Requested-With": "dashboard" } })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (body) {
+          if (!r.ok) state.message = body.error || ("Refresh failed (HTTP " + r.status + ").");
+        });
+      })
+      .catch(function (err) { state.message = "Could not reach the server: " + err.message; })
+      .then(finish);
   }
 
   // Load the data and the refresh status; re-render only when something meaningful changed.
