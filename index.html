@@ -5,6 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CVO Data Services: case status</title>
     <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <script>
+      // Apply the saved theme before first paint so the page doesn't flash light. Default is dark.
+      (function () {
+        var t = "dark";
+        try { t = localStorage.getItem("cvo-theme") || "dark"; } catch (e) {}
+        if (t === "dark" || t === "light") document.documentElement.setAttribute("data-theme", t);
+      })();
+    </script>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>

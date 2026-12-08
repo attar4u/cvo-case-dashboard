@@ -154,6 +154,15 @@ class TransformTests(unittest.TestCase):
         self.assertLessEqual(len(out), 151)
         self.assertTrue(out.endswith("\u2026"))
 
+    def test_details_keep_the_full_text_while_the_line_stays_short(self):
+        long_text = ("Send the logs to support. " + "More detail here. " * 80).strip()
+        c = refresh.to_case(dict(ROW, next_steps=long_text, resolution="Resolved\n\nfor now.", synopsis=None))
+        self.assertEqual(c["details"]["nextSteps"], long_text)
+        self.assertGreater(len(c["details"]["nextSteps"]), 600)
+        self.assertEqual(c["details"]["resolution"], "Resolved for now.")
+        self.assertEqual(c["details"]["synopsis"], "")
+        self.assertLessEqual(len(c["now"]), 151)
+
     def test_one_line_falls_back_to_later_texts(self):
         self.assertEqual(refresh.one_line("", None, "Fallback synopsis."), "Fallback synopsis.")
 

@@ -130,10 +130,76 @@
       el("div", { class: "small tertiary" }, caption));
   }
 
+  // One bar per status, coloured like the workflow legend: Active, Pending Customer, Solution Proposed.
+  function statusChartBlock(countFor) {
+    var categories = WORKFLOWS.map(function (w) { return w.status; });
+    var data = WORKFLOWS.map(function (w, si) {
+      return categories.map(function (_, ci) { return ci === si ? countFor(w.status) : 0; });
+    });
+    return el("div", { class: "chart stack gap-8" },
+      el("h2", null, "Cases by status"),
+      stackedChart(categories, WORKFLOWS.map(function (w) { return w.name; }), data),
+      el("div", { class: "small tertiary" }, "Y axis: open cases · X axis: case status"));
+  }
+
   function legend() {
     return el("div", { class: "legend" }, WORKFLOWS.map(function (w, i) {
       return el("span", null, el("i", { style: "background:var(" + SERIES_VARS[i] + ")" }), w.name);
     }));
+  }
+
+  // The status line is a short version; clicking it opens a pop-up with the full text from Insights.
+  function statusCell(c, meta) {
+    var td = el("td", {
+      class: "now clickable",
+      tabindex: "0",
+      role: "button",
+      title: "Click for the full status",
+      onclick: function () { openDetails(c, meta); },
+    }, c.now);
+    td.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDetails(c, meta); }
+    });
+    return td;
+  }
+
+  var detailsEl = null;
+  var detailsKey = null;
+  function closeDetails() {
+    if (detailsEl && detailsEl.parentNode) detailsEl.parentNode.removeChild(detailsEl);
+    detailsEl = null;
+    if (detailsKey) { document.removeEventListener("keydown", detailsKey); detailsKey = null; }
+  }
+  function openDetails(c, meta) {
+    closeDetails();
+    var d = c.details || null;
+    var sections = d
+      ? [["Current status", d.nextSteps]].filter(function (s) { return s[1]; })
+      : [];
+    var body = sections.length
+      ? sections.map(function (s) {
+          return el("div", { class: "stack gap-4" },
+            el("div", { class: "semibold" }, s[0]),
+            el("div", { class: "detail-text" }, s[1]));
+        })
+      : [el("div", { class: "detail-text" }, c.now),
+         el("div", { class: "small tertiary" }, "The full text is not loaded yet. It appears after the next refresh from Insights.")];
+
+    var closeBtn = el("button", { class: "pill", type: "button", onclick: closeDetails }, "Close");
+    var box = el("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": "Full status for case " + c.id },
+      el("div", { class: "modal-head" },
+        el("div", { class: "stack gap-4" },
+          el("h2", null, c.customer),
+          el("div", { class: "small muted" },
+            el("a", { href: meta.smartsolveBase + c.id, target: "_blank", rel: "noopener" }, String(c.id)),
+            " · " + c.status + " · P" + c.pri + " · " + c.owner)),
+        closeBtn),
+      el("div", { class: "modal-body stack gap-12" }, body));
+    detailsEl = el("div", { class: "modal-backdrop", onclick: function (e) { if (e.target === detailsEl) closeDetails(); } }, box);
+    document.body.appendChild(detailsEl);
+    detailsKey = function (e) { if (e.key === "Escape") closeDetails(); };
+    document.addEventListener("keydown", detailsKey);
+    closeBtn.focus();
   }
 
   function caseTable(list, meta) {
@@ -158,7 +224,7 @@
         el("td", { class: "nowrap" }, el("span", { class: "dot " + tone, title: tip }),
           el("a", { href: meta.smartsolveBase + c.id, target: "_blank", rel: "noopener", title: "Open in SmartSolve CM" }, String(c.id))),
         el("td", null, c.customer),
-        el("td", { class: "now" }, c.now),
+        statusCell(c, meta),
         el("td", { class: "nowrap" }, "P" + c.pri),
         el("td", null, c.owner + " (" + c.geo + ")"),
         el("td", { class: "num" }, String(c.age)),
@@ -205,10 +271,10 @@
     var keyAccounts = cases.filter(function (c) { return c.top100 || c.strategic; });
 
     var ageBuckets = [
-      ["0-7 d", function (a) { return a <= 7; }],
-      ["8-30 d", function (a) { return a > 7 && a <= 30; }],
-      ["31-90 d", function (a) { return a > 30 && a <= 90; }],
-      ["90+ d", function (a) { return a > 90; }],
+      ["0-15", function (a) { return a <= 15; }],
+      ["15-30", function (a) { return a > 15 && a <= 30; }],
+      ["30-60", function (a) { return a > 30 && a <= 60; }],
+      ["60+", function (a) { return a > 60; }],
     ];
 
     var refreshOn = !!(state.refresh && state.refresh.enabled);
@@ -223,7 +289,9 @@
       : "";
 
     app.appendChild(el("div", { class: "stack gap-4" },
-      el("h1", null, "CVO Data Services: case status"),
+      el("div", { class: "titlerow" },
+        el("h1", null, "CVO Data Services: case status"),
+        themeButton()),
       el("div", { class: "small muted" },
         "Source: " + meta.source + " · " + refreshText,
         refreshErr ? el("span", { class: "err" }, refreshErr) : null,
@@ -248,9 +316,7 @@
 
     app.appendChild(el("div", { class: "stack gap-8" },
       el("div", { class: "charts" },
-        chartBlock("Cases by priority", "Y axis: open cases · X axis: case priority", pris.map(priLabel), function (w, cat) {
-          return count(function (c) { return c.status === w.status && priLabel(c.pri) === cat; });
-        }),
+        statusChartBlock(function (s) { return byStatus(s).length; }),
         chartBlock("Cases by geo", "Y axis: open cases · X axis: case contact geo", geos, function (w, g) {
           return count(function (c) { return c.status === w.status && c.geo === g; });
         }),
@@ -318,6 +384,30 @@
     if (sh.ip) parts.push("http://" + sh.ip + ":" + sh.port + "/");
     return el("div", null, "Share this dashboard: " + parts.join(" or ") +
       ". The server follows this Mac's address automatically when DHCP changes it; the .local name stays the same.");
+  }
+
+  // Theme toggle: dark (default) -> light -> auto (follow the OS). Saved per browser.
+  function currentTheme() {
+    var t = null;
+    try { t = localStorage.getItem("cvo-theme"); } catch (e) {}
+    return t === "light" || t === "auto" ? t : "dark";
+  }
+  function applyTheme(t) {
+    var root = document.documentElement;
+    if (t === "dark" || t === "light") root.setAttribute("data-theme", t);
+    else root.removeAttribute("data-theme");
+    try { localStorage.setItem("cvo-theme", t); } catch (e) {}
+  }
+  function themeButton() {
+    var t = currentTheme();
+    var next = { dark: "light", light: "auto", auto: "dark" }[t];
+    var label = { dark: "Theme: dark", light: "Theme: light", auto: "Theme: auto" }[t];
+    return el("button", {
+      class: "pill",
+      type: "button",
+      title: "Switch to " + next,
+      onclick: function () { applyTheme(next); render(); },
+    }, label);
   }
 
   function pill(label, view) {

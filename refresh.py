@@ -27,9 +27,9 @@ select c.case_id, c.status_text, c.priority, c.customer_name,
   c.data_unavailability as du, c.upgrade_involved as upg,
   c.bug_references as bugs,
   left(split_part(coalesce(c.description, c.symptom_text, ''), chr(10), 1), 120) as title,
-  left(s.next_steps, 600) as next_steps,
-  left(s.resolution_status, 600) as resolution,
-  left(s.case_synopsis, 600) as synopsis
+  s.next_steps as next_steps,
+  s.resolution_status as resolution,
+  s.case_synopsis as synopsis
 from prd.cases c
 left join (
   select distinct on (case_id) case_id, next_steps, resolution_status, case_synopsis
@@ -196,6 +196,11 @@ def one_line(*texts, limit=150):
     return line
 
 
+def _clean(text):
+    """Full text with runs of blank space tidied, but no length limit."""
+    return " ".join((text or "").split())
+
+
 def _refs(bugs):
     if isinstance(bugs, str):
         try:
@@ -232,6 +237,12 @@ def to_case(row):
         "refs": _refs(row.get("bugs")),
         "title": row.get("title") or "",
         "now": one_line(row.get("next_steps"), row.get("resolution"), row.get("synopsis")),
+        # Full text for the pop-up shown when the status line is clicked.
+        "details": {
+            "nextSteps": _clean(row.get("next_steps")),
+            "resolution": _clean(row.get("resolution")),
+            "synopsis": _clean(row.get("synopsis")),
+        },
     }
 
 
